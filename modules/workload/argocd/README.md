@@ -1,6 +1,6 @@
 # argocd
 
-Argo CD installed bare by the Helm provider: CRDs and controllers, no Application, no repository. Ported from `eks-terraform/workload/modules/argocd`. CRDs are kept on uninstall (`crds.keep`) so a `helm uninstall` cannot cascade-delete every Application; the server is `ClusterIP` — reach the UI with the `port_forward_command` output.
+Argo CD installed bare by the Helm provider: CRDs and controllers, no Application, no repository. CRDs are kept on uninstall (`crds.keep`) so a `helm uninstall` cannot cascade-delete every Application; the server is `ClusterIP` — reach the UI with the `port_forward_command` output.
 
 ## Usage
 

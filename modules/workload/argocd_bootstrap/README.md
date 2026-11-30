@@ -1,6 +1,6 @@
 # argocd_bootstrap
 
-The handover from Terraform to Argo CD, ported from `eks-terraform/workload/modules/argocd-bootstrap`: two AppProjects (`platform` may create cluster-scoped resources; `apps` is confined to namespace globs and denied ClusterRole/ClusterRoleBinding) and one root Application (app-of-apps) watching `platform_repo_path`. Shipped as a local Helm chart because `kubernetes_manifest` cannot plan Argo CD custom resources before their CRDs exist.
+The handover from Terraform to Argo CD: two AppProjects (`platform` may create cluster-scoped resources; `apps` is confined to namespace globs and denied ClusterRole/ClusterRoleBinding) and one root Application (app-of-apps) watching `platform_repo_path`. Shipped as a local Helm chart because `kubernetes_manifest` cannot plan Argo CD custom resources before their CRDs exist.
 
 ## Usage
 
@@ -9,13 +9,13 @@ module "argocd_bootstrap" {
   source    = "../modules/workload/argocd_bootstrap"
   namespace = module.argocd.namespace
 
-  platform_repo_url      = "https://github.com/gulinux86/gke-gitops-platform-apps"
+  platform_repo_url      = "https://github.com/<owner>/<gitops-repo>"
   platform_repo_revision = "main"
   platform_repo_path     = "bootstrap/apps"
-  apps_repo_url          = "https://github.com/gulinux86/gke-gitops-platform-apps"
+  apps_repo_url          = "https://github.com/<owner>/<gitops-repo>"
   apps_namespaces        = ["frontend-*", "backend-*"]
-  platform_source_repos  = ["https://github.com/gulinux86/gke-gitops-platform-apps", "https://charts.jetstack.io"]
-  apps_source_repos      = ["https://github.com/gulinux86/gke-gitops-platform-apps"]
+  platform_source_repos  = ["https://github.com/<owner>/<gitops-repo>", "https://charts.jetstack.io"]
+  apps_source_repos      = ["https://github.com/<owner>/<gitops-repo>"]
 
   depends_on = [module.argocd]
 }
