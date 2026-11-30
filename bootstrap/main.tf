@@ -41,9 +41,9 @@ resource "google_iam_workload_identity_pool_provider" "github" {
   display_name                       = "GitHub OIDC"
 
   attribute_mapping = {
-    "google.subject"       = "assertion.sub"
-    "attribute.repository" = "assertion.repository"
-    "attribute.ref"        = "assertion.ref"
+    "google.subject"          = "assertion.sub"
+    "attribute.repository_id" = "assertion.repository_id"
+    "attribute.ref"           = "assertion.ref"
     # GitHub only puts `environment` in the token of a job that declares
     # `environment:`. Pull-request plans never do, so they map to "none" and can
     # never match the deployer binding below.
@@ -51,8 +51,10 @@ resource "google_iam_workload_identity_pool_provider" "github" {
   }
 
   # Only tokens from THIS repository are accepted. Without this condition the
-  # provider would trust any GitHub repo's OIDC token.
-  attribute_condition = "assertion.repository == '${var.github_repo}'"
+  # provider would trust any GitHub repo's OIDC token. It matches the numeric
+  # repository ID, not owner/name: the ID survives a rename or transfer, and a
+  # repo later created under the old name gets a different ID.
+  attribute_condition = "assertion.repository_id == '${var.github_repository_id}'"
 
   oidc {
     issuer_uri = "https://token.actions.githubusercontent.com"
@@ -84,7 +86,7 @@ resource "google_project_iam_member" "plan" {
 resource "google_service_account_iam_member" "plan_wif" {
   service_account_id = google_service_account.plan.name
   role               = "roles/iam.workloadIdentityUser"
-  member             = "principalSet://iam.googleapis.com/${google_iam_workload_identity_pool.github.name}/attribute.repository/${var.github_repo}"
+  member             = "principalSet://iam.googleapis.com/${google_iam_workload_identity_pool.github.name}/attribute.repository_id/${var.github_repository_id}"
 }
 
 # Read state only. The plan runs with -lock=false, so it never writes a lock
