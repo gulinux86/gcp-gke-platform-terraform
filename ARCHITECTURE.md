@@ -30,7 +30,7 @@ The pipelines, the layer contract and the Argo CD handover are ported from [`eks
  │  ┌───────────────────────────────────────────────────────────────────────┐  │
  │  │ GKE Standard  app-<env>-gke   (private nodes, private IP endpoint)    │  │
  │  │                                                                       │  │
- │  │  argocd ── root Application ──▶ gke-gitops-platform-apps (via NAT)    │  │
+ │  │  argocd ── AppProjects + root Application                             │  │
  │  │  external-secrets ──WI──▶ external-secrets-sa ──▶ Secret Manager      │  │
  │  │  backend-<env>  ──WI──▶ backend-sa ──▶ Cloud SQL (Auth Proxy) / GCS   │  │
  │  │  frontend-<env> ──WI──▶ frontend-sa                                   │  │
@@ -54,8 +54,9 @@ The pipelines, the layer contract and the Argo CD handover are ported from [`eks
 Two independent root modules, per-environment state, no orchestrator — the same shape as before and as `eks-terraform`.
 
 ```
-bootstrap/   local state, owner-run once per env: APIs, WIF pool/provider,
-             tf-plan-<env> (read-only) and tf-deployer-<env> service accounts
+bootstrap/   local state, owner-run once per env: state bucket (CMEK), APIs,
+             WIF pool/provider, tf-plan-<env> (read-only) and
+             tf-deployer-<env> service accounts
 foundation/  gs://serverless-<env>/<env>/foundation
              VPC + secondary ranges, firewall, Cloud NAT, PSA, node SA,
              GKE cluster, node pool
@@ -63,11 +64,20 @@ workload/    gs://serverless-<env>/<env>/workload
              Cloud SQL, Secret Manager, Artifact Registry, GCS, audit sink,
              alert policies, Workload Identity GSAs, static IP, Cloud Armor,
              managed cert, Argo CD, Argo CD bootstrap (AppProjects + root app)
-GitOps repo  gke-gitops-platform-apps — everything inside the cluster after
-             the root Application. Not Terraform.
 ```
 
 **Why the cluster is in `foundation` and Argo CD in `workload`.** Same split as `eks-terraform`: the cluster is the substrate every in-cluster resource depends on, and the Helm provider can only be configured from values that exist before the plan starts. Putting the cluster and the Helm releases in one root makes the provider depend on a resource in the same plan — the well-known chicken-and-egg. Reading the endpoint from foundation's remote state removes it.
+
+### State
+
+Same arrangement as `eks-terraform` (§8 there):
+
+- **The bootstrap owns the state bucket** (`bootstrap/state.tf`). A backend bucket cannot hold the state that manages it, and if `foundation` owned it, a destroy would delete the bucket while holding the lock. `foundation/` and `workload/` only reference it through `backend.hcl`.
+- **Versioned**, with noncurrent versions kept until ten newer ones exist — enough to roll back a bad apply without growing forever.
+- **Rotated CMEK** (90 days) instead of Google-managed encryption, for key-level IAM and an audit trail. Unlike S3 + KMS, the identities running Terraform need no key grant: the GCS service agent encrypts and decrypts, and only it holds `cryptoKeyEncrypterDecrypter`. KMS rings and keys cannot be deleted, so recreating the bootstrap in the same project needs new key names.
+- **Public access prevention enforced**, uniform bucket-level access, no `force_destroy`.
+- **Native locking** — the gcs backend writes a `.tflock` object; no extra resource.
+- **`bootstrap` keeps local state.** A durability risk (the file lives with whoever applies it), and also why a broken WIF provider is always recoverable: fixing it needs only owner credentials, never CI.
 
 ### Layer contract
 
@@ -154,7 +164,7 @@ The plan SA has no Kubernetes access worth the name, so the workload plan runs w
 
 Secret Manager stays the source of truth. External Secrets Operator syncs `db-password` into a Kubernetes Secret consumed by the backend; `backend-sa` can still read `app-api-key` directly.
 
-Automatic rotation is **not** wired any more. The previous design (Secret Manager rotation → Pub/Sub push → Cloud Run Job) never worked — the push sent an OIDC token to an API that only accepts OAuth — and its handler was a Cloud Run placeholder. A GKE-native replacement (a CronJob or an Argo Workflow that adds a version and lets ESO's `refreshInterval` pick it up) belongs in the GitOps repository.
+Automatic rotation is **not** wired any more. The previous design (Secret Manager rotation → Pub/Sub push → Cloud Run Job) never worked — the push sent an OIDC token to an API that only accepts OAuth — and its handler was a Cloud Run placeholder. A GKE-native replacement (a CronJob or an Argo Workflow that adds a version and lets ESO's `refreshInterval` pick it up) belongs on the Kubernetes side, delivered by Argo CD.
 
 ---
 
@@ -226,6 +236,5 @@ Every suite runs against `mock_provider` (no credentials); `terraform-test` disc
 |---|---|---|
 | Cloud SQL `deletion_protection = false` in every env | `workload/main.tf` (`module.database`) | A destroy or a replacing change deletes the prod database; only backups remain |
 | App bucket lifecycle deletes objects after 30 days, versioning off | `modules/workload/cloud_storage` defaults, not overridden | Application data in the bucket expires silently |
-| GitOps repository not aligned with this layer | `gke-gitops-platform-apps` | Placeholders instead of Terraform output names; `project: default` bypasses the AppProject boundary (§GitOps handover); hml+prod deployed to every cluster; Gateway API CRD app fights GKE; Argo CD self-app fights `helm_release.argocd` |
 | No secret rotation | §Secrets | Secrets change only through a `TF_VAR_*` update and apply |
 | `remove_default_node_pool` deprecated | `modules/foundation/gke_cluster` | Validate warning today; the replacement needs GKE 1.36.4-gke.1469000+ |

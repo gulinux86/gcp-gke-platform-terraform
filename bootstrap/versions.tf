@@ -1,9 +1,12 @@
 terraform {
   required_version = ">= 1.7.0"
 
-  # Local state on purpose: bootstrap is a one-time, human-run config (it creates
-  # the keyless-auth plumbing that CI itself depends on, so it cannot run in CI).
-  # Run it once per environment with elevated/owner credentials.
+  # Local state on purpose, as in eks-terraform: bootstrap solves the
+  # chicken-and-egg problem. It creates the state bucket the other layers use
+  # (state.tf) and the keyless-auth plumbing CI depends on, so it can neither
+  # store its state in that bucket nor run in CI. Apply it once per environment
+  # with owner credentials. Keeping it local is also why a broken WIF provider is
+  # always recoverable: nothing here needs CI to work.
 
   required_providers {
     google = {

@@ -32,7 +32,7 @@ gcloud config set project <project-id>
 │   ├── actions/gcp-terraform-setup/  # WIF auth (plan|deploy identity) + Terraform (+ kubectl)
 │   └── workflows/                    # plan, deploy, destroy, test, security-scan, lint, docs
 │                                     # + reusable _terraform-test/_terraform-validate/_security-scan
-├── bootstrap/                  # One-time, owner-run, local state: APIs, WIF pool, plan SA (RO) + deployer SA
+├── bootstrap/                  # One-time, owner-run, local state: state bucket (CMEK), APIs, WIF, plan SA (RO) + deployer SA
 ├── foundation/                 # Layer 1: VPC-native network, NAT, private GKE cluster, node pool
 ├── workload/                   # Layer 2: Cloud SQL, secrets, WI identities, edge (IP/WAF/cert), Argo CD
 ├── scripts/check-layer-contract.sh  # foundation outputs ⇄ workload references, credential-free
@@ -52,8 +52,6 @@ gcloud config set project <project-id>
         ├── secret_manager/ · cloud_storage/ · artifact_registry/
 ```
 
-The Kubernetes side lives in the GitOps repository **[`gke-gitops-platform-apps`](../gke-gitops-platform-apps)**: platform add-ons (External Secrets, cert-manager, kube-prometheus-stack), the Gateway/HTTPRoute/GCPBackendPolicy, and the frontend/backend Helm charts.
-
 ---
 
 ## Architecture in one screen
@@ -67,7 +65,7 @@ foundation/  ── apply ──▶ gs://serverless-<env>/<env>/foundation
 workload/    ── apply ──▶ gs://serverless-<env>/<env>/workload
   Cloud SQL (PSA) · Secret Manager · Artifact Registry · GCS · audit sink · alerts
   GSAs ⇄ KSAs (Workload Identity) · static IP + Cloud Armor + managed cert
-  Argo CD ──▶ AppProjects + root Application ──▶ gke-gitops-platform-apps
+  Argo CD ──▶ AppProjects + root Application
 ```
 
 | Decision | Choice | Rationale |
@@ -89,15 +87,11 @@ workload/    ── apply ──▶ gs://serverless-<env>/<env>/workload
 
 ### First-time setup
 
-**1. State bucket** (must exist before `init`; intentionally **not** managed by Terraform). One per env:
-```bash
-gcloud storage buckets create gs://serverless-hml \
-  --location=US-CENTRAL1 --uniform-bucket-level-access --project=<project-id>
-gcloud storage buckets update gs://serverless-hml --versioning
-```
-> Bucket names are global. If `serverless-hml` is taken, change it in `foundation|workload/environments/<env>/backend.hcl` and `workload/environments/<env>/terraform.tfvars` (`state_bucket`), and in `bootstrap/main.tf` (`local.state_bucket`).
+**1. Bootstrap** (once per environment, owner credentials). The same model as `eks-terraform`: run by a human, **local state** (`bootstrap/terraform.tfstate`, git-ignored — keep it safe), never in CI. It creates everything the other layers and the pipelines stand on:
 
-**2. Bootstrap** (once per environment, owner credentials, local state). Enables the APIs, creates the WIF pool, the read-only plan SA and the deployer SA.
+- the **state bucket** `serverless-<env>` (`bootstrap/state.tf`): versioned, CMEK-encrypted with a KMS key rotated every 90 days, public access prevented, never force-destroyed;
+- the project APIs;
+- the WIF pool/provider, the read-only plan SA and the deployer SA, each with access to the state bucket only.
 
 The WIF provider trusts this repository by its **numeric ID** (`github_repository_id` in `bootstrap/environments/<env>/terraform.tfvars`), not by `owner/name`, so renaming or transferring the repository does not break CI auth. For a fork or a new repository, replace it with:
 ```bash
@@ -111,7 +105,13 @@ terraform -chdir=bootstrap apply \
   -var="project_id=<your-hml-project-id>"
 ```
 
-**3. GitHub configuration** (per env — nothing project-identifying is committed):
+> **Bucket created by hand before this change?** Import it before the first apply, or the create fails with `409 ... already own it`:
+> `terraform -chdir=bootstrap import -var-file=environments/hml/terraform.tfvars -var="project_id=<id>" google_storage_bucket.state serverless-hml`.
+> The apply then turns on CMEK and the lifecycle rule in place; objects written before keep their old key until rewritten.
+>
+> Bucket names are global. If `serverless-<env>` is taken, change `local.state_bucket` in `bootstrap/main.tf`, `bucket` in `foundation|workload/environments/<env>/backend.hcl` and `state_bucket` in `workload/environments/<env>/terraform.tfvars` together.
+
+**2. GitHub configuration** (per env — nothing project-identifying is committed):
 
 | Secret | Value |
 |---|---|
@@ -124,7 +124,7 @@ terraform -chdir=bootstrap apply \
 
 Create the GitHub Environments **`hml`** and **`prod`** — the deployer SA only accepts tokens from jobs that declare one of them. Put a required reviewer and a deployment-branch policy on `prod`.
 
-**4. Deploy** via `terraform-deploy` (`environment`, `layer: both`). Locally:
+**3. Deploy** via `terraform-deploy` (`environment`, `layer: both`). Locally:
 ```bash
 ENV=hml
 export TF_VAR_project_id=<project-id> TF_VAR_db_password=... TF_VAR_api_secret_key=...
@@ -136,25 +136,12 @@ terraform -chdir=workload init -backend-config=environments/$ENV/backend.hcl
 terraform -chdir=workload apply -var-file=environments/$ENV/terraform.tfvars
 ```
 
-**5. Reach the cluster and Argo CD**
+**4. Reach the cluster and Argo CD**
 ```bash
 $(terraform -chdir=foundation output -raw get_credentials_command)   # --dns-endpoint
 kubectl -n argocd port-forward svc/argocd-server 8080:443            # https://localhost:8080
 $(terraform -chdir=workload output -raw argocd_initial_password_command)
 ```
-
-**6. Wire the GitOps repo to this layer's outputs.** The Gateway and GCPBackendPolicy reference Terraform-owned objects by name:
-
-| GitOps field | Terraform output |
-|---|---|
-| Gateway annotation `networking.gke.io/addresses` | `gateway_address_name` |
-| Gateway option `networking.gke.io/pre-shared-certs` | `gateway_certificate_name` (needs `domain_name`) |
-| GCPBackendPolicy `spec.default.securityPolicy` | `cloud_armor_policy_name` |
-| KSA annotation `iam.gke.io/gcp-service-account` | `backend_sa_email`, `frontend_sa_email`, `external_secrets_sa_email` |
-| ClusterSecretStore `clusterName` / `clusterLocation` | foundation `cluster_name` / `cluster_location` |
-| backend `cloudSqlProxy.instanceConnectionName` | `database_connection_name` |
-
-The KSA names Workload Identity trusts are set in `workload/environments/<env>/terraform.tfvars` (`backend_ksas`, `frontend_ksas`, `external_secrets_ksas`).
 
 ### Destroy
 
@@ -193,7 +180,7 @@ Reusable `_terraform-test`, `_terraform-validate` and `_security-scan` are calle
 3. **Control plane** — external access only through the DNS endpoint, authorised by IAM per request; no client certificates.
 4. **Identity** — dedicated node SA (`roles/container.defaultNodeServiceAccount` + Artifact Registry reader); pods use Workload Identity, bound per `namespace/ksa`.
 5. **Database** — Cloud SQL private IP only (PSA), TLS enforced, `backend-sa` holds `cloudsql.client`.
-6. **Secrets** — Secret Manager; ESO's GSA has accessor on the listed secrets only. Initial values come from `TF_VAR_*` and **are** in Terraform state — protect the state bucket.
+6. **Secrets** — Secret Manager; ESO's GSA has accessor on the listed secrets only. Initial values come from `TF_VAR_*` and **are** in Terraform state — the state bucket is CMEK-encrypted, versioned and readable only by the plan/deployer SAs and the owner.
 7. **GitOps boundary** — the `apps` AppProject cannot create cluster-scoped resources, ClusterRoles or ClusterRoleBindings, and only deploys to `frontend-*` / `backend-*`.
 8. **Audit** — `cloudaudit.googleapis.com` logs exported to GCS; objects are deleted after 365 days (lifecycle rule, no retention lock).
 9. **CI** — keyless WIF. The provider accepts only tokens whose `repository_id` matches this repository; the deployer SA additionally requires the GitHub `environment` claim.
@@ -231,6 +218,5 @@ Open items, also listed in [ARCHITECTURE.md §Known gaps](ARCHITECTURE.md#known-
 
 - **Cloud SQL is not deletion-protected in any env.** `workload/main.tf` hard-codes `deletion_protection = false` (and `db-f1-micro`, `REGIONAL`) for hml and prod alike.
 - **App bucket deletes objects after 30 days.** `cloud_storage` defaults to a `Delete` lifecycle at 30 days with versioning off, and `workload/` does not override them.
-- **The GitOps repository is not aligned yet.** `gke-gitops-platform-apps` still has placeholders for the Terraform-owned names (gateway IP, Armor policy, cluster, secrets), child Applications on `project: default`, an ApplicationSet that deploys hml and prod to every cluster, a Gateway API CRD app that conflicts with GKE, and an `argocd` self-management app that fights the Terraform `helm_release`.
 - **No secret rotation.** Removed with Cloud Run; see ARCHITECTURE.md §Secrets.
 - **`remove_default_node_pool` is deprecated** in the Google provider (8.x). `terraform validate` warns; the replacement (`initial_node_count = 0`) needs GKE 1.36.4-gke.1469000+.
