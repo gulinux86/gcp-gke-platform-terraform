@@ -8,9 +8,14 @@ variable "environment" {
   type        = string
 }
 
-variable "github_repo" {
-  description = "GitHub repository in 'owner/repo' form. The WIF provider only mints tokens for this repo."
+variable "github_repository_id" {
+  description = "Numeric ID of the GitHub repository (gh api repos/<owner>/<repo> --jq .id). The WIF provider only accepts tokens from this repo. The ID does not change when the repo is renamed or transferred."
   type        = string
+
+  validation {
+    condition     = can(regex("^[0-9]+$", var.github_repository_id))
+    error_message = "github_repository_id must be the numeric repository ID, not owner/repo."
+  }
 }
 
 variable "project_services" {

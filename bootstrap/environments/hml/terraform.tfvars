@@ -3,4 +3,5 @@
 #     -var="project_id=<your-hml-project-id>"
 # (state bucket is serverless-<environment>, e.g. serverless-hml)
 environment = "hml"
-github_repo = "gulinux86/gcp-serverless-platform-terraform"
+# gulinux86/gcp-gke-platform-terraform — gh api repos/gulinux86/gcp-gke-platform-terraform --jq .id
+github_repository_id = "1209498104"

@@ -139,7 +139,7 @@ Trade-off: the LB is outside Terraform state, so `terraform destroy` does not kn
 | `backend-sa` | KSA `backend-<env>/backend-<env>` (WI) | Cloud SQL client, app bucket objects, `app-api-key` |
 | `frontend-sa` | KSA `frontend-<env>/frontend-<env>` (WI) | nothing (own identity, not the node's) |
 | `external-secrets-sa` | KSA `external-secrets/external-secrets` (WI) | read `app-api-key`, `db-password` |
-| `tf-plan-<env>` | any workflow of this repo (WIF, `attribute.repository`) | read project + state |
+| `tf-plan-<env>` | any workflow of this repo (WIF, `attribute.repository_id`) | read project + state |
 | `tf-deployer-<env>` | jobs with `environment: <env>` only (WIF, `attribute.environment`) | apply/destroy |
 
 The plan/deploy split mirrors `eks-terraform`'s plan and deploy roles. `terraform-plan` runs on pull requests with the workflow file from the PR's branch, so it must not be able to reach a writing identity. GitHub only adds the `environment` claim to jobs that declare an Environment, and the Environment's protection rules gate those jobs; the WIF provider maps the missing claim to `none`, which matches no binding.
