@@ -1,6 +1,6 @@
 # cloud_armor
 
-Cloud Armor WAF security policy with OWASP Top 10 managed rules, per-IP rate limiting, and ML-based Adaptive Protection. Creates the security policy only — on GKE it is attached to the Gateway-built backend services from Git, through a `GCPBackendPolicy`.
+Cloud Armor WAF security policy with OWASP CRS preconfigured rules (XSS, SQLi), per-IP rate limiting, and ML-based Adaptive Protection. Creates the security policy only — on GKE it is attached to the Gateway-built backend services from Git, through a `GCPBackendPolicy`.
 
 ## Usage
 
@@ -15,7 +15,7 @@ module "cloud_armor" {
 ```
 
 ```yaml
-# GitOps repository — attach the policy to a Service behind the Gateway
+# Kubernetes manifest (synced by Argo CD) — attach the policy to a Service behind the Gateway
 apiVersion: networking.gke.io/v1
 kind: GCPBackendPolicy
 metadata:
