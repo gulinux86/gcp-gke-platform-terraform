@@ -92,7 +92,7 @@ resource "google_service_account_iam_member" "plan_wif" {
 # Read state only. The plan runs with -lock=false, so it never writes a lock
 # object either.
 resource "google_storage_bucket_iam_member" "plan_state" {
-  bucket = local.state_bucket
+  bucket = google_storage_bucket.state.name
   role   = "roles/storage.objectViewer"
   member = "serviceAccount:${google_service_account.plan.email}"
 }
@@ -125,12 +125,10 @@ resource "google_service_account_iam_member" "wif_impersonation" {
   member             = "principalSet://iam.googleapis.com/${google_iam_workload_identity_pool.github.name}/attribute.environment/${var.environment}"
 }
 
-# Grant the deployer access to the pre-existing, unmanaged Terraform state bucket
-# so the gcs backend can list/read/write state. This is an additive binding on a
-# bucket Terraform does not own — needed because the bucket may live outside this
-# project's IAM scope (and to be explicit even when it doesn't).
+# Read/write state and its lock object. Scoped to the state bucket (state.tf),
+# not project-wide.
 resource "google_storage_bucket_iam_member" "deployer_state" {
-  bucket = local.state_bucket
+  bucket = google_storage_bucket.state.name
   role   = "roles/storage.objectAdmin"
   member = "serviceAccount:${google_service_account.deployer.email}"
 }

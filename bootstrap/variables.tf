@@ -18,6 +18,12 @@ variable "github_repository_id" {
   }
 }
 
+variable "region" {
+  description = "Location of the state bucket and its KMS key ring. Must match the region the layers use."
+  type        = string
+  default     = "us-central1"
+}
+
 variable "project_services" {
   description = "APIs the foundation and workload layers need."
   type        = list(string)
@@ -35,6 +41,8 @@ variable "project_services" {
     "sts.googleapis.com",
     "cloudresourcemanager.googleapis.com",
     "containersecurity.googleapis.com",
+    "cloudkms.googleapis.com", # state bucket CMEK (state.tf)
+    "storage.googleapis.com",
   ]
 }
 

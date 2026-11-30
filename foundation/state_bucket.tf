@@ -1,11 +1,6 @@
-# The Terraform state bucket is intentionally NOT managed by Terraform.
-# It must exist before `terraform init` and must outlive `terraform destroy`.
+# The Terraform state bucket is NOT managed by this layer. bootstrap/state.tf
+# creates it (versioned, CMEK, public access prevented) and keeps it in the
+# bootstrap's local state.
 #
-# Create it once per environment with:
-#   gcloud storage buckets create gs://<bucket-name> \
-#     --location=US-CENTRAL1 --uniform-bucket-level-access \
-#     --project=<project-id>
-#   gcloud storage buckets update gs://<bucket-name> --versioning
-#
-# Never import it into state — if Terraform manages it, `terraform destroy`
-# will delete the bucket while the state lock is still held, causing a 404 error.
+# Never import it here: if foundation managed it, `terraform destroy` would
+# delete the bucket while the state lock is still held, causing a 404 error.
