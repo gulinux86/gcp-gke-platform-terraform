@@ -144,6 +144,8 @@ Trade-off: the LB is outside Terraform state, so `terraform destroy` does not kn
 
 The plan/deploy split mirrors `eks-terraform`'s plan and deploy roles. `terraform-plan` runs on pull requests with the workflow file from the PR's branch, so it must not be able to reach a writing identity. GitHub only adds the `environment` claim to jobs that declare an Environment, and the Environment's protection rules gate those jobs; the WIF provider maps the missing claim to `none`, which matches no binding.
 
+**The repository is identified by its numeric ID.** The WIF provider maps `attribute.repository_id` and its `attribute_condition` compares `assertion.repository_id` with `github_repository_id` (bootstrap tfvars). The ID survives a rename or a transfer, and a repository later created under an old name gets a different ID, so it cannot inherit the trust. The `owner/name` claim is not mapped at all.
+
 The plan SA has no Kubernetes access worth the name, so the workload plan runs with `-refresh=false` (Helm releases are planned from stored state; drift shows at deploy time) and every plan runs with `-lock=false` (the GCS lock would need write access).
 
 ---
@@ -165,6 +167,11 @@ Automatic rotation is **not** wired any more. The previous design (Secret Manage
 | Nodes | `e2-standard-2`, on-demand, 1–3 | `e2-standard-4`, on-demand, 1–3 per zone |
 | Cluster `deletion_protection` | false | true |
 | Audit bucket `force_destroy` | true | false |
+| Cloud SQL | `db-f1-micro`, `REGIONAL`, `deletion_protection = false` | same (hard-coded in `workload/main.tf`) |
+| WIF pool / SAs | `github-hml`, `tf-plan-hml`, `tf-deployer-hml` | `github-prod`, `tf-plan-prod`, `tf-deployer-prod` |
+| State bucket | `serverless-hml` | `serverless-prod` |
+
+The state buckets keep the `serverless-` prefix from the Cloud Run era. Renaming them means moving state, so they stay.
 
 ---
 
@@ -206,5 +213,19 @@ Freezing uses `syncPolicy.automated = null`, not scaling the application control
 | `workload/cloud_sql` | PostgreSQL, private IP, TLS | ✓ |
 | `workload/cloud_armor` | WAF policy | ✓ |
 | `workload/secret_manager` | Secret + version | — |
-| `workload/cloud_storage` | Bucket | — |
+| `workload/cloud_storage` | Bucket (default: delete objects after 30 days) | — |
 | `workload/artifact_registry` | Docker repository | — |
+
+Every suite runs against `mock_provider` (no credentials); `terraform-test` discovers them by the presence of a `tests/` directory.
+
+---
+
+## Known gaps
+
+| Gap | Where | Impact |
+|---|---|---|
+| Cloud SQL `deletion_protection = false` in every env | `workload/main.tf` (`module.database`) | A destroy or a replacing change deletes the prod database; only backups remain |
+| App bucket lifecycle deletes objects after 30 days, versioning off | `modules/workload/cloud_storage` defaults, not overridden | Application data in the bucket expires silently |
+| GitOps repository not aligned with this layer | `gke-gitops-platform-apps` | Placeholders instead of Terraform output names; `project: default` bypasses the AppProject boundary (§GitOps handover); hml+prod deployed to every cluster; Gateway API CRD app fights GKE; Argo CD self-app fights `helm_release.argocd` |
+| No secret rotation | §Secrets | Secrets change only through a `TF_VAR_*` update and apply |
+| `remove_default_node_pool` deprecated | `modules/foundation/gke_cluster` | Validate warning today; the replacement needs GKE 1.36.4-gke.1469000+ |

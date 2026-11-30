@@ -14,7 +14,7 @@ See [ARCHITECTURE.md](ARCHITECTURE.md) for the full diagram, the Terraform/GitOp
 |---|---|---|
 | Terraform | 1.17.2 in CI (`>= 1.7.0` in code) | module tests use `mock_provider` |
 | gcloud CLI + `gke-gcloud-auth-plugin` | recent | `gcloud components install gke-gcloud-auth-plugin kubectl` |
-| Google provider | `>= 6.14.0` (locked at 7.x) | DNS-based control-plane endpoint |
+| Google provider | `>= 6.14.0` (lockfile: 8.12.0) | DNS-based control-plane endpoint |
 | Helm provider | `~> 2.17` | `set {}` block syntax |
 
 ```bash
@@ -32,7 +32,7 @@ gcloud config set project <project-id>
 │   ├── actions/gcp-terraform-setup/  # WIF auth (plan|deploy identity) + Terraform (+ kubectl)
 │   └── workflows/                    # plan, deploy, destroy, test, security-scan, lint, docs
 │                                     # + reusable _terraform-test/_terraform-validate/_security-scan
-├── bootstrap/                  # One-time, owner-run: APIs, WIF pool, plan SA (RO) + deployer SA
+├── bootstrap/                  # One-time, owner-run, local state: APIs, WIF pool, plan SA (RO) + deployer SA
 ├── foundation/                 # Layer 1: VPC-native network, NAT, private GKE cluster, node pool
 ├── workload/                   # Layer 2: Cloud SQL, secrets, WI identities, edge (IP/WAF/cert), Argo CD
 ├── scripts/check-layer-contract.sh  # foundation outputs ⇄ workload references, credential-free
@@ -97,7 +97,13 @@ gcloud storage buckets update gs://serverless-hml --versioning
 ```
 > Bucket names are global. If `serverless-hml` is taken, change it in `foundation|workload/environments/<env>/backend.hcl` and `workload/environments/<env>/terraform.tfvars` (`state_bucket`), and in `bootstrap/main.tf` (`local.state_bucket`).
 
-**2. Bootstrap** (once per environment, owner credentials). Enables the APIs, creates the WIF pool, the read-only plan SA and the deployer SA:
+**2. Bootstrap** (once per environment, owner credentials, local state). Enables the APIs, creates the WIF pool, the read-only plan SA and the deployer SA.
+
+The WIF provider trusts this repository by its **numeric ID** (`github_repository_id` in `bootstrap/environments/<env>/terraform.tfvars`), not by `owner/name`, so renaming or transferring the repository does not break CI auth. For a fork or a new repository, replace it with:
+```bash
+gh api repos/<owner>/<repo> --jq .id
+```
+
 ```bash
 terraform -chdir=bootstrap init
 terraform -chdir=bootstrap apply \
@@ -189,7 +195,8 @@ Reusable `_terraform-test`, `_terraform-validate` and `_security-scan` are calle
 5. **Database** — Cloud SQL private IP only (PSA), TLS enforced, `backend-sa` holds `cloudsql.client`.
 6. **Secrets** — Secret Manager; ESO's GSA has accessor on the listed secrets only. Initial values come from `TF_VAR_*` and **are** in Terraform state — protect the state bucket.
 7. **GitOps boundary** — the `apps` AppProject cannot create cluster-scoped resources, ClusterRoles or ClusterRoleBindings, and only deploys to `frontend-*` / `backend-*`.
-8. **Audit** — `cloudaudit.googleapis.com` logs exported to GCS, 365-day retention.
+8. **Audit** — `cloudaudit.googleapis.com` logs exported to GCS; objects are deleted after 365 days (lifecycle rule, no retention lock).
+9. **CI** — keyless WIF. The provider accepts only tokens whose `repository_id` matches this repository; the deployer SA additionally requires the GitHub `environment` claim.
 
 | Service account | Grants | Scope |
 |---|---|---|
@@ -206,10 +213,24 @@ Reusable `_terraform-test`, `_terraform-validate` and `_security-scan` are calle
 
 **Workload plan skipped: "foundation layer does not currently publish everything".** Foundation is not applied (or half destroyed) for that env. Apply `layer: foundation` first.
 
-**`terraform-deploy` fails at auth with `Permission 'iam.serviceAccounts.getAccessToken' denied`.** The job's token has no matching `environment` claim. Check that the GitHub Environment exists with the exact name (`hml`/`prod`) and that `bootstrap/` was re-applied after this change.
+**Every workflow fails at auth with `The given credential is rejected by the attribute condition`.** The token's `repository_id` does not match `github_repository_id` in the bootstrap tfvars (a fork, a recreated repository, or a bootstrap not re-applied since the switch from `attribute.repository`). Fix the value and re-apply `bootstrap/` for that env.
+
+**`terraform-deploy` fails at auth with `Permission 'iam.serviceAccounts.getAccessToken' denied`.** The job's token has no matching `environment` claim. Check that the GitHub Environment exists with the exact name (`hml`/`prod`) and that `bootstrap/` has been applied with the current code.
 
 **Helm provider: `Unauthorized` / `forbidden` reaching the cluster.** The identity needs `container.clusters.connect` (in `roles/container.admin` for the deployer) and the DNS endpoint must allow external traffic (`gke_cluster` default).
 
 **Foundation destroy: `subnetwork ... is already being used by .../networkEndpointGroups/...`.** A NEG survived the cluster. Re-run `terraform-destroy` with `layer: foundation` — the sweep deletes NEGs in the VPC before the subnet.
 
 **State lock: `Error acquiring the state lock`.** Make sure nothing is running, then `terraform force-unlock -force <lock-id>`.
+
+---
+
+## Known gaps
+
+Open items, also listed in [ARCHITECTURE.md §Known gaps](ARCHITECTURE.md#known-gaps):
+
+- **Cloud SQL is not deletion-protected in any env.** `workload/main.tf` hard-codes `deletion_protection = false` (and `db-f1-micro`, `REGIONAL`) for hml and prod alike.
+- **App bucket deletes objects after 30 days.** `cloud_storage` defaults to a `Delete` lifecycle at 30 days with versioning off, and `workload/` does not override them.
+- **The GitOps repository is not aligned yet.** `gke-gitops-platform-apps` still has placeholders for the Terraform-owned names (gateway IP, Armor policy, cluster, secrets), child Applications on `project: default`, an ApplicationSet that deploys hml and prod to every cluster, a Gateway API CRD app that conflicts with GKE, and an `argocd` self-management app that fights the Terraform `helm_release`.
+- **No secret rotation.** Removed with Cloud Run; see ARCHITECTURE.md §Secrets.
+- **`remove_default_node_pool` is deprecated** in the Google provider (8.x). `terraform validate` warns; the replacement (`initial_node_count = 0`) needs GKE 1.36.4-gke.1469000+.
